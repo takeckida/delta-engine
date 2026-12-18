@@ -26,6 +26,12 @@ public class LlmClient {
     this.httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(10)).build();
   }
 
+  String buildRequestBody(String prompt) {
+    var part = java.util.Map.of("text", prompt);
+    var content = java.util.Map.of("parts", java.util.List.of(part));
+    return gson.toJson(java.util.Map.of("contents", java.util.List.of(content)));
+  }
+
   public LlmResponse computeSyncState(
       String previousState, String augmentedExternalDelta, String memoryContext) {
     String prompt =
@@ -68,16 +74,7 @@ public class LlmClient {
 
     for (int attempt = 1; attempt <= maxRetries; attempt++) {
       try {
-        String requestBody =
-            String.format(
-                """
-                    {
-                      "contents": [{
-                        "parts": [{"text": "%s"}]
-                      }]
-                    }
-                    """,
-                prompt.replace("\"", "\\\"").replace("\n", "\\n"));
+        String requestBody = buildRequestBody(prompt);
 
         HttpRequest request =
             HttpRequest.newBuilder()

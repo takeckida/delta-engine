@@ -3,9 +3,11 @@ package com.deltaengine.memory;
 import com.deltaengine.memory.model.StateTransaction;
 
 import java.util.*;
-import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 
 public class LocalSemanticMemory {
+  private static final Pattern INPUT_LABEL =
+      Pattern.compile("^(?:(?:USER_DIRECT_INTERFERENCE|ENVIRONMENT_NOISE):\\s*)+");
 
   /** 入力されたノイズ(Δin)と、データベース内の全過去ログ(Sp)から、 外部APIに依存せず「システム独自の計算」で意味的に近い記憶を抽出する。 */
   public List<StateTransaction> recallEpisodicMemory(
@@ -56,7 +58,7 @@ public class LocalSemanticMemory {
 
     for (StateTransaction tx : history) {
       String doc = tx.externalDelta() + " " + tx.internalState() + " " + tx.outputDelta();
-      Set<String> uniqueWords = tokenize(doc);
+      Set<String> uniqueWords = new HashSet<>(tokenize(doc));
       for (String word : uniqueWords) {
         documentFrequency.put(word, documentFrequency.getOrDefault(word, 0) + 1);
       }
@@ -65,14 +67,14 @@ public class LocalSemanticMemory {
     Map<String, Double> idf = new HashMap<>();
     for (Map.Entry<String, Integer> entry : documentFrequency.entrySet()) {
       // その単語が過去の歴史の中で「どれほど珍しい差異か」を計算
-      idf.put(entry.getKey(), Math.log((double) totalDocuments / (1 + entry.getValue())));
+      idf.put(entry.getKey(), 1.0 + Math.log((totalDocuments + 1.0) / (entry.getValue() + 1.0)));
     }
     return idf;
   }
 
   private Map<String, Double> calculateTfIdfVector(String text, Map<String, Double> idfMap) {
     Map<String, Double> tfMap = new HashMap<>();
-    List<String> words = new ArrayList<>(tokenize(text));
+    List<String> words = tokenize(text);
 
     if (words.isEmpty()) return tfMap;
 
@@ -84,7 +86,7 @@ public class LocalSemanticMemory {
     for (Map.Entry<String, Double> entry : tfMap.entrySet()) {
       String word = entry.getKey();
       double tf = entry.getValue() / words.size();
-      double idf = idfMap.getOrDefault(word, Math.log(idfMap.size() + 1)); // 未知の差異は重く評価
+      double idf = idfMap.getOrDefault(word, 1.0 + Math.log(idfMap.size() + 1.0)); // 未知の差異は重く評価
       tfIdfVector.put(word, tf * idf);
     }
     return tfIdfVector;
@@ -109,12 +111,13 @@ public class LocalSemanticMemory {
     return dotProduct / (Math.sqrt(norm1) * Math.sqrt(norm2));
   }
 
-  private Set<String> tokenize(String text) {
+  private List<String> tokenize(String text) {
+    text = INPUT_LABEL.matcher(text).replaceFirst("");
     // N-Gramの導入も可能だが、まずは単純な空白・記号分割と形態素近似の簡易処理
     // （完全な閉じた系であるため、外部の形態素解析APIも使用しない）
     return Arrays.stream(text.split("[\\s、。！？,.!?()『』「」\\[\\]]+"))
         .filter(s -> s.length() >= 2) // 1文字のノイズを弾き、意味の塊を抽出
-        .collect(Collectors.toSet());
+        .toList();
   }
 
   private record MemoryScore(StateTransaction tx, double score) {}

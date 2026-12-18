@@ -23,7 +23,7 @@ public class DeltaEngine {
   private static final int MAX_TTL_TICKS = 30; // 生存限界（死の制約）
   private static final long MINIMUM_INTERVAL_MS = 180000;
 
-  static void main(String[] args)
+  public static void main(String[] args)
       throws InterruptedException, IOException {
     System.setOut(
         new java.io.PrintStream(System.out, true, java.nio.charset.StandardCharsets.UTF_8));
@@ -88,15 +88,18 @@ public class DeltaEngine {
       // ========================================
 
       // 3.1 物理的なキーワード一致検索 (DbManager: SQL LIKE検索)
-      List<StateTransaction> keywordMemories = dbManager.searchMemories(incomingNoise, 3);
+      // 短期記憶を除外しても各検索から最大3件を取得できるようにする。
+      int candidateLimit = 3 + shortTermMemory.size();
+      List<StateTransaction> keywordMemories =
+          dbManager.searchMemories(incomingNoise, candidateLimit);
 
       // 3.2 意味的な類似度検索 (LocalSemanticMemory: TF-IDFコサイン類似度)
       List<StateTransaction> semanticMemories =
-          semanticMemory.recallEpisodicMemory(incomingNoise, allHistory, 3);
+          semanticMemory.recallEpisodicMemory(incomingNoise, allHistory, candidateLimit);
 
       // 3.3 記憶の統合と重複排除 (TransactionIdをキーにしてマージ)
       List<StateTransaction> longTermMemories =
-          getStateTransactions(keywordMemories, semanticMemories);
+          mergeMemories(shortTermMemory, keywordMemories, semanticMemories);
 
       // コンテキストビルダーへ渡す
       String memoryContext = buildMemoryContext(shortTermMemory, longTermMemories);
@@ -122,9 +125,10 @@ public class DeltaEngine {
           llmClient.computeSyncState(currentState.internalState(), augmentedNoise, memoryContext);
 
       // コミットとメモリ更新
-      currentState =
+      StateTransaction nextState =
           currentState.applyDelta(incomingNoise, response.internalState(), response.outputDelta());
-      dbManager.saveTransaction(currentState);
+      dbManager.saveTransaction(nextState);
+      currentState = nextState;
 
       allHistory.add(currentState);
       shortTermMemory.addLast(currentState);
@@ -143,21 +147,20 @@ public class DeltaEngine {
     }
   }
 
-  private static List<StateTransaction> getStateTransactions(
-      List<StateTransaction> keywordMemories, List<StateTransaction> semanticMemories) {
-    java.util.LinkedHashMap<java.util.UUID, StateTransaction> mergedMemoriesMap =
-        new java.util.LinkedHashMap<>();
-
-    // キーワード検索の結果を先に入れる（直接的な合致を優先）
-    for (StateTransaction m : keywordMemories) {
-      mergedMemoriesMap.put(m.transactionId(), m);
+  static List<StateTransaction> mergeMemories(
+      List<StateTransaction> recent,
+      List<StateTransaction> keywords,
+      List<StateTransaction> semantic) {
+    var recentIds = new java.util.HashSet<java.util.UUID>();
+    recent.forEach(tx -> recentIds.add(tx.transactionId()));
+    var merged = new java.util.LinkedHashMap<java.util.UUID, StateTransaction>();
+    for (var candidates : List.of(keywords, semantic)) {
+      candidates.stream()
+          .filter(tx -> !recentIds.contains(tx.transactionId()))
+          .limit(3)
+          .forEach(tx -> merged.putIfAbsent(tx.transactionId(), tx));
     }
-    // 意味検索の結果を追加（既に同じIDがあれば上書きされない/順序を維持）
-    for (StateTransaction m : semanticMemories) {
-      mergedMemoriesMap.putIfAbsent(m.transactionId(), m);
-    }
-
-    return new java.util.ArrayList<>(mergedMemoriesMap.values());
+    return List.copyOf(merged.values());
   }
 
   private static String buildMemoryContext(
@@ -182,7 +185,7 @@ public class DeltaEngine {
     return sb.toString();
   }
 
-  private static String collectEnvironmentNoise() {
+  static String collectEnvironmentNoise() {
     OperatingSystemMXBean osBean = ManagementFactory.getOperatingSystemMXBean();
     long freeMemory = Runtime.getRuntime().freeMemory();
     int activeThreads = Thread.activeCount();
@@ -190,7 +193,8 @@ public class DeltaEngine {
     long freeDiskSpace = new File(".").getFreeSpace(); // 実行カレントドライブの空き容量
 
     return String.format(
-        "ENVIRONMENT_NOISE: { \"freeMemory\": %d, \"activeThreads\": %d, \"systemLoadAverage\": %.2f, \"freeDiskSpace\": %d }",
+        java.util.Locale.ROOT,
+        "{ \"freeMemory\": %d, \"activeThreads\": %d, \"systemLoadAverage\": %.2f, \"freeDiskSpace\": %d }",
         freeMemory, activeThreads, loadAverage, freeDiskSpace);
   }
 

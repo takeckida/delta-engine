@@ -14,9 +14,14 @@ import java.time.Instant;
 import java.util.UUID;
 
 public class DbManager {
-  private static final String DB_URL = "jdbc:sqlite:delta_memory.db";
+  private final String dbUrl;
 
   public DbManager() {
+    this("jdbc:sqlite:delta_memory.db");
+  }
+
+  DbManager(String dbUrl) {
+    this.dbUrl = dbUrl;
     initializeDatabase();
   }
 
@@ -33,18 +38,18 @@ public class DbManager {
                 output_delta TEXT NOT NULL
             );
         """;
-    try (Connection conn = DriverManager.getConnection(DB_URL);
+    try (Connection conn = DriverManager.getConnection(dbUrl);
         Statement stmt = conn.createStatement()) {
       stmt.execute(createTableSql);
     } catch (SQLException e) {
-      System.err.println("Database Initialization Error: " + e.getMessage());
+      throw new IllegalStateException("Failed to initialize memory database", e);
     }
   }
 
   public void saveTransaction(StateTransaction tx) {
     String insertSql =
         "INSERT INTO state_transactions (transaction_id, timestamp, previous_transaction_id, external_delta, internal_state, output_delta) VALUES (?, ?, ?, ?, ?, ?)";
-    try (Connection conn = DriverManager.getConnection(DB_URL);
+    try (Connection conn = DriverManager.getConnection(dbUrl);
         PreparedStatement pstmt = conn.prepareStatement(insertSql)) {
       pstmt.setString(1, tx.transactionId().toString());
       pstmt.setString(2, tx.timestamp().toString());
@@ -53,15 +58,17 @@ public class DbManager {
       pstmt.setString(4, tx.externalDelta());
       pstmt.setString(5, tx.internalState());
       pstmt.setString(6, tx.outputDelta());
-      pstmt.executeUpdate();
+      if (pstmt.executeUpdate() != 1) {
+        throw new IllegalStateException("Transaction was not inserted: " + tx.transactionId());
+      }
     } catch (SQLException e) {
-      System.err.println("Save Transaction Error: " + e.getMessage());
+      throw new IllegalStateException("Failed to persist transaction " + tx.transactionId(), e);
     }
   }
 
   public StateTransaction loadLatestTransaction() {
     String selectSql = "SELECT * FROM state_transactions ORDER BY id DESC LIMIT 1";
-    try (Connection conn = DriverManager.getConnection(DB_URL);
+    try (Connection conn = DriverManager.getConnection(dbUrl);
         Statement stmt = conn.createStatement();
         ResultSet rs = stmt.executeQuery(selectSql)) {
 
@@ -77,7 +84,7 @@ public class DbManager {
             rs.getString("output_delta"));
       }
     } catch (SQLException e) {
-      System.err.println("Load Transaction Error: " + e.getMessage());
+      throw new IllegalStateException("Failed to load the latest transaction", e);
     }
     return null;
   }
@@ -90,7 +97,7 @@ public class DbManager {
     String sql =
         "SELECT * FROM state_transactions WHERE external_delta LIKE ? OR internal_state LIKE ? ORDER BY id DESC LIMIT ?";
 
-    try (Connection conn = DriverManager.getConnection(DB_URL);
+    try (Connection conn = DriverManager.getConnection(dbUrl);
         PreparedStatement pstmt = conn.prepareStatement(sql)) {
 
       String searchPattern = "%" + keyword + "%";
@@ -123,9 +130,9 @@ public class DbManager {
     List<StateTransaction> history = new ArrayList<>();
     // トランザクションを古い順（追記順）に取得し、意識の時系列を正確に再現する
     String sql =
-        "SELECT transaction_id, timestamp, previous_transaction_id, external_delta, internal_state, output_delta FROM state_transactions ORDER BY timestamp ASC";
+        "SELECT transaction_id, timestamp, previous_transaction_id, external_delta, internal_state, output_delta FROM state_transactions ORDER BY id ASC";
 
-    try (Connection conn = DriverManager.getConnection(DB_URL);
+    try (Connection conn = DriverManager.getConnection(dbUrl);
         Statement stmt = conn.createStatement();
         ResultSet rs = stmt.executeQuery(sql)) {
 
